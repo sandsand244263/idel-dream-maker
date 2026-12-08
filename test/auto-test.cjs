@@ -340,14 +340,48 @@ for (const [b, events] of Object.entries(storyByBranch)) {
 }
 
 // ── 17. Preload 白名单完整性 ──
-const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'electron', 'preload.cjs'), 'utf-8');
-const validChannelsMatch = preloadSrc.match(/const\s+validChannels\s*=\s*\[([^\]]+)\]/);
+// 每个 ipcMain.handle 都要显式登记在「调用它的那个窗口」的 preload 白名单里。每个渲染页面
+// 各有一套白名单：主窗(preload.cjs)、宠物窗(pet-preload.cjs)、气泡窗(pet-bubble-preload.cjs)、
+// 选宠/右键菜单各有自己的。v4.2.0 的「点故事气泡没反应」就是气泡窗漏登记 story-read，
+// 之前这里只校验主窗白名单，所以没拦住 —— 现在按「页面 → 它自己的 preload」逐个核对。
+const rendererApiToPreload = {
+  electron: 'preload.cjs',
+  pet: 'pet-preload.cjs',
+  petBubble: 'pet-bubble-preload.cjs',
+  petSelector: 'pet-selector-preload.cjs',
+  ctxMenu: 'pet-context-menu-preload.cjs',
+};
+const rendererDirs = ['src', 'pet', 'pet-bubble', 'pet-selector', 'pet-context-menu'];
+const unsupported = [];
+for (const dir of rendererDirs) {
+  const dirPath = path.join(__dirname, '..', dir);
+  if (!fs.existsSync(dirPath)) continue;
+  for (const f of fs.readdirSync(dirPath).filter(x => x.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(dirPath, f), 'utf-8');
+    const re = /window\.(\w+)\.invoke\(\s*'([a-z0-9_-]+)'/g;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      const [, api, channel] = m;
+      const preloadName = rendererApiToPreload[api];
+      if (!preloadName) continue;
+      const preloadPath = path.join(__dirname, '..', 'electron', preloadName);
+      if (!fs.existsSync(preloadPath)) { unsupported.push(`${dir}/${f} → ${preloadName} 缺失`); continue; }
+      const preloadSrc = fs.readFileSync(preloadPath, 'utf-8');
+      if (!preloadSrc.includes(`'${channel}'`)) unsupported.push(`${dir}/${f}: ${api}.invoke('${channel}') 未在 ${preloadName} 登记`);
+    }
+  }
+}
+test('Preload完整性', '渲染端 invoke 的通道都在对应窗口 preload 里', [...new Set(unsupported)].sort().join('; ') || 'OK', 'OK');
+
+// 反向：主进程注册的每个 handler 至少要有一个 preload 能调到（防孤儿 handler）
+const preloadFiles = fs.readdirSync(path.join(__dirname, '..', 'electron'))
+  .filter(f => f.endsWith('preload.cjs'));
 const preloadChannels = [];
-if (validChannelsMatch) {
-  const raw = validChannelsMatch[1];
-  const re = /'([^']+)'/g;
+const bareChannelRe = /'([a-z][a-z0-9_-]{2,})'/g;
+for (const f of preloadFiles) {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'electron', f), 'utf-8');
   let m;
-  while ((m = re.exec(raw)) !== null) preloadChannels.push(m[1]);
+  while ((m = bareChannelRe.exec(src)) !== null) preloadChannels.push(m[1]);
 }
 const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.cjs'), 'utf-8');
 const mainHandlers = [];
@@ -357,7 +391,7 @@ while ((mainM = mainRe.exec(mainSrc)) !== null) mainHandlers.push(mainM[1]);
 const uniqueMain = [...new Set(mainHandlers)].sort();
 const uniquePreload = [...new Set(preloadChannels)].sort();
 const missing = uniqueMain.filter(h => !uniquePreload.includes(h));
-test('Preload完整性', '所有ipcMain.handle都在preload白名单中', missing.length, 0);
+test('Preload完整性', '所有ipcMain.handle都能被某个preload调到', missing.length, 0);
 
 // ── 日志格式测试 ──
 function testLogParse(lines) {

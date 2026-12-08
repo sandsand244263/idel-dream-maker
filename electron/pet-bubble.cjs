@@ -16,6 +16,9 @@ function hideBubble() {
   if (!bubbleWindow || bubbleWindow.isDestroyed()) return;
   if (bubbleWindow.getOpacity() === 0) return;
   if (isChoiceBubble) return; // choice bubbles don't auto-hide
+  // v4.2.1：待读故事气泡同样常驻——它本身就是"读完这段"的按钮，一旦被 blur 吞掉，
+  // 主进程那头 _pendingStoryEvent 还在，却再没人把它弹出来（故事会永久卡住）。
+  if (isStoryBubble) return;
   bubbleWindow.setBounds({ x: HIDE_POS.x, y: HIDE_POS.y, width: 260, height: 100 });
   bubbleWindow.setOpacity(0);
   if (petWindowRef && !petWindowRef.isDestroyed()) {
@@ -59,6 +62,8 @@ function initBubble(app, petWin) {
 }
 
 let isChoiceBubble = false;
+// v4.2.1：待读故事气泡与抉择气泡一样常驻（blur 不自动隐藏），否则玩家点别处就把它弄丢
+let isStoryBubble = false;
 
 function doShowBubble(data) {
   if (!bubbleWindow || bubbleWindow.isDestroyed() || !petWindowRef || petWindowRef.isDestroyed()) return;
@@ -68,6 +73,7 @@ function doShowBubble(data) {
 
   if (data) { sendToBubble('show-bubble', data); }
   isChoiceBubble = !!(data && data.choices);
+  isStoryBubble = !!(data && data.type === 'story' && !data.choices);
 
   setImmediate(() => {
     const choiceCount = data && data.choices ? data.choices.length : 0;
@@ -133,4 +139,4 @@ function registerBubbleIpcHandlers(app) {
   ipcMain.handle('close-bubble', () => { forceHideBubble(); return true; });
 }
 
-module.exports = { registerBubbleIpcHandlers, initBubble, sendToBubble };
+module.exports = { registerBubbleIpcHandlers, initBubble, sendToBubble, forceHideBubble };

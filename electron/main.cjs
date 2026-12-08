@@ -1155,6 +1155,12 @@ function exitToHub() {
     appendLogEntry('info', '返回家，放弃未完成的抉择');
     gameState.pendingChoiceEvent = null;
   }
+  // v4.2.1：待读故事气泡属于世界——回家就收起（存档里的待读标记一并清掉，
+  // 重新进世界时按进度重新挂出同一段，不会丢内容）
+  if (gameState._pendingStoryEvent) {
+    gameState._pendingStoryEvent = null;
+    try { require('./pet-bubble.cjs').forceHideBubble(); } catch {}
+  }
   const unlocked = getUnlockedTitles(currentScenario, gameState.level).map(t => t.name);
   const sid = gameState.scenarioId;
   if (sid) {
@@ -1296,6 +1302,14 @@ function nextStoryEvent(type, cb) {
   return pool[0];
 }
 
+// 待读故事气泡的统一下发口（story-ready → 主窗 + 宠物窗）
+function sendStoryReady(ev) {
+  const sp = { eventId: ev.id, title: ev.completionTitle ? '结局' : '故事', text: ev.text, isEnding: !!ev.completionTitle };
+  try { mainWindow.webContents.send('story-ready', sp); } catch {}
+  forwardToPet('story-ready', sp);
+  return sp;
+}
+
 // ── v4 时间解锁核心：检查顺序链下一段（普通段挂待读气泡，抉择段直接弹抉择）──
 function checkStoryUnlock() {
   if (!currentScenario || gameState.isInHub) return;
@@ -1324,9 +1338,7 @@ function checkStoryUnlock() {
   } else {
     // 普通故事段：挂待读气泡（常驻不自动读，点击 story-read 推进）
     gameState._pendingStoryEvent = { id: ev.id, title: ev.completionTitle ? '结局' : '故事', text: ev.text };
-    const sp = { eventId: ev.id, title: ev.completionTitle ? '结局' : '故事', text: ev.text, isEnding: !!ev.completionTitle };
-    try { mainWindow.webContents.send('story-ready', sp); } catch {}
-    forwardToPet('story-ready', sp);
+    sendStoryReady(ev);
   }
 }
 
@@ -2510,6 +2522,21 @@ function registerIpcHandlers() {
     return { success: true, choiceFlag: gameState.choiceFlags[pe.scenarioId]?.[pe.eventId] };
   });
 
+  // v4.2.1：宠物窗加载完主动索取"当前待读故事段"。待读气泡靠 story-ready 推送，
+  // 程序重启时宠物窗还没加载完，那次推送会丢 → 玩家看到"剧情可读"却没有能点的气泡，
+  // 故事永久卡住（用户反馈的原 bug）。渲染端自己来问，推送丢了也能补上。
+  ipcMain.handle('get-pending-story', () => {
+    if (!gameState || gameState.isInHub || !currentScenario || gameState._storyEnded) return null;
+    const pe = gameState._pendingStoryEvent;
+    if (!pe || !pe.id) return null;
+    const ev = (currentScenario.events || []).find(e => e.id === pe.id);
+    if (!ev) {   // 待读段在当前内容里已不存在（改过内容/删段）→ 丢弃，交给 checkStoryUnlock 重推
+      gameState._pendingStoryEvent = null;
+      return null;
+    }
+    return { eventId: ev.id, title: ev.completionTitle ? '结局' : '故事', text: ev.text, isEnding: !!ev.completionTitle };
+  });
+
   // Catch-up advance（保留：pet-bubble 仍调用此通道）
   // v4：读完待读故事段（点击气泡）→ 标记已读 + 推进下一段（进度攒够则连读）
   ipcMain.handle('story-read', (_, { eventId }) => {
@@ -2621,14 +2648,15 @@ function registerIpcHandlers() {
 
   // ── v4 更新说明弹窗（首启一次）──
   const CHANGELOG_V4 = {
-    version: 'v4.2.0',
-    title: '后室扩容：4 个新抉择 + 隐藏链「第一百零八间」',
+    version: 'v4.2.1',
+    title: '修复：更新后看不到剧情（点气泡没反应）',
     points: [
-      '后室新增 4 个抉择：写字楼的电话（接 / 让它响）、酒店舞厅那支曲子（走进去跳 / 关上门）、水下公交站的雨衣人（把东西放它手上 / 不管）、麦田里那个刚进来的新人（说实话 / 说这里挺好）',
-      '后室新增隐藏链 20 段「第一百零八间」：回家线和城市线都走完才解锁——你数过的那 107 间房，其实还有第 108 间，里面坐着一个人，正在数房间',
-      '废土补了 7 段回响：救下的旅人后来怎样、放走的佣兵在仓库门口认出你、灭口后在他口袋里搜到一张照片、接与不接的那段信号各自的下文、学人类与纯逻辑两种干预方案的区别',
-      '修正 5 处写错的段落：商路「原谅他到此为止」的结果原来抄了亡命线的句子、独自潜入写成了「独自上路」、拒绝结盟却拿到了结盟的好处，另外两处重复的结局段重写了',
-      '存档完全兼容：等级 / 经验 / 已解锁成就 / 称号 / 累计打字 / 阅读段数 / 宠物状态 / 设置全部保留，无需重开',
+      '修好了「剧情显示可读、却找不到地方读」：点宠物下方那个故事气泡现在会真的翻到下一段。之前这个点击在气泡窗口里被拦掉了，点了没反应，故事会永久卡在同一个待读段',
+      '修好了「读完一段，下一段闪一下就不见」：上一口气泡的关闭动画会把刚弹出来的新气泡一起关掉，现在不会再互相打架',
+      '修好了「重启程序后气泡消失」：更新/重开程序后，正在等你看的那一段会自动重新弹出来，不用再回家再进世界折腾',
+      '故事气泡改成常驻：点别处不会把它弄丢；回家时自动收起，重新进世界按原进度继续',
+      '历程日志里「进入：世界」原来会重复记两条，现在只记一条',
+      '存档完全兼容：等级 / 经验 / 成就 / 称号 / 已读进度全部保留，不加新内容，纯修复',
     ],
   };
   ipcMain.handle('get-changelog-info', () => {

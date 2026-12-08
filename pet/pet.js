@@ -505,10 +505,15 @@ window.pet.on('pet-line',d=>{if(d&&d.text)showChimeBubble(d.text,'宠物');});
 // v4：系统提示短气泡（喂食/洗澡失败等轻量反馈）
 window.pet.on('pet-toast',d=>{if(d&&d.text)showChimeBubble(d.text,'提示');});
 // v4：待读故事气泡——常驻显示（不走队列），点击=story-read 推进（pet-bubble 处理点击）
-window.pet.on('story-ready',d=>{
+function showStoryBubble(d){
+  if(!d||!d.eventId)return;
   transitionTo('review');
   window.pet.invoke('show-bubble',{title:d.title||'故事',text:d.text||'',color:'#00BFFF',type:'story',eventId:d.eventId}).catch(()=>{});
-});
+}
+window.pet.on('story-ready',d=>showStoryBubble(d));
+// v4.2.1：宠物窗加载完自己来问一次待读故事——story-ready 推送可能在窗口加载完之前就发过，
+// 丢了就再没人补（玩家看到"剧情可读"却没有能点的气泡）。主动索取，杜绝这种卡死。
+window.pet.invoke('get-pending-story').then(d=>{if(d&&d.eventId)showStoryBubble(d);}).catch(()=>{});
 window.pet.on('level-up',d=>{
   gameInfo.title=d.title||gameInfo.title;
   transitionTo(Math.random()<0.5?'jump':'extra3');

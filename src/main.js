@@ -255,7 +255,8 @@ async function init() {
     updateUI();
   });
   window.electron.on('achievement-unlocked', (event) => { const { name, desc, icon } = event; addLog('achievement', `${name}: ${desc}`); showAchievementOverlay(icon, name, desc); updateUI(); });
-  window.electron.on('scenario-changed', (event) => { gameState = event.game; currentScenario = event.scenario; currentTitle = { name: event.scenario.playerTitle, color: '#888', desc: '' }; switchView(false); addLog('system', tf('systemEntered', currentScenario.nameCN)); updateUI(); });
+  // v4.2.1：进入世界的日志改由 selectWorld 统一记一次（这里再记会重复成两条）
+  window.electron.on('scenario-changed', (event) => { gameState = event.game; currentScenario = event.scenario; currentTitle = { name: event.scenario.playerTitle, color: '#888', desc: '' }; switchView(false); updateUI(); });
   window.electron.on('auto-save', () => { flashSaveDot(); });
   window.electron.on('scenario-ending', (event) => {
     showJourneyComplete(event);
