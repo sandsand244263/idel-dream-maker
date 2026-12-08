@@ -43,7 +43,8 @@ export async function loadAllScenarios() {
     const data = fs.readFileSync(jsonPath, 'utf-8');
     return JSON.parse(data);
   } else {
-    const resp = await fetch('/scenarios_data.json');
+    // v4.2.1：相对路径（打包后是 file://，'/scenarios_data.json' 会指到盘符根目录）
+    const resp = await fetch('scenarios_data.json');
     if (!resp.ok) throw new Error(`Failed to load scenarios: ${resp.status}`);
     return resp.json();
   }

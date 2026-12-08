@@ -1546,6 +1546,8 @@ function startGameLoop() {
       pet_gender: gameState.petGender,
       current_branch: gameState.currentBranch || '',
       completed_branches: (gameState.branchProgress && gameState.branchProgress[gameState.scenarioId]) || [],
+      // v4.2.1：全世界的分支进度（界面「已通关分支」以它为准；回大厅后 scenarioId 为空，只靠 completed_branches 会全丢）
+      branch_progress: gameState.branchProgress || {},
       mechanic: currentScenario ? (currentScenario.mechanic || 'standard') : 'standard',
       hub_title: gameState?.equippedCompletionTitle?.title || getHubTitle(calcLevel(gameState.petTotalExp)).name,
       total_key_presses: gameState.totalKeyPresses || 0,
@@ -1765,6 +1767,8 @@ function serializeGame() {
     gameCompletions: gameState.gameCompletions || [],
     current_branch: gameState.currentBranch || '',
     completed_branches: (gameState.branchProgress && gameState.branchProgress[gameState.scenarioId]) || [],
+    // v4.2.1：全世界的分支进度（界面「已通关分支」以它为准，切到大厅后也要能算）
+    branch_progress: gameState.branchProgress || {},
     flags: gameState.flags || {},
     // v4 宠物侧数据（主窗口档案中心/状态条用）
     pet_level: calcLevel(gameState.petTotalExp),

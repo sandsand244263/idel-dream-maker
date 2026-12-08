@@ -432,7 +432,10 @@ document.addEventListener('animationend', (e) => {
 let worldIndex = {};   // sid -> { branches:[], events:[] }
 async function loadWorldIndex() {
   try {
-    const resp = await fetch('/scenarios_data.json');
+    // v4.2.1：相对路径。打包后页面在 app.asar/dist/index.html（file://），
+    // 绝对路径 '/' 会解析到盘符根目录 → 直接 Failed to fetch（worldIndex 变空，
+    // 世界卡片分支进度恒 0）。相对路径在 dev(http) 与打包(file) 下都成立。
+    const resp = await fetch('scenarios_data.json');
     const data = await resp.json();
     const list = Array.isArray(data) ? data : (data.scenarios || []);
     list.forEach(sc => { worldIndex[sc.id] = { branches: Array.isArray(sc.branches) ? sc.branches : [], events: sc.events || [] }; });
@@ -444,7 +447,10 @@ function computeWorldState(sid) {
   const cur = !!gameState && sid === gameState.scenario_id;
   const triggered = cur ? (gameState.triggered_events || []) : ((gameState?.scenario_progress?.[sid]?.triggeredEvents) || []);
   const wi = worldIndex[sid] || { branches: [], events: [] };
-  const completed = new Set();
+  // v4.2.1：引擎的 branchProgress 是「已通关分支」的权威口径，先按它打底；
+  // 再看已读记录里的结局段兜底（旧存档 branchProgress 可能被 v4 清理过、只剩结局段）。
+  // 只认 triggered 的话，「有分支进度但结局段不在已读列表」的档会显示 0 条已通。
+  const completed = new Set((gameState?.branch_progress && gameState.branch_progress[sid]) || []);
   let hiddenRead = 0;
   for (const e of wi.events) {
     if (!e.completionTitle || !e.branch) continue;
