@@ -100,6 +100,8 @@ class NotificationQueue{
   }
   showBubble(){
     if(!this.current)return;
+    // v4.2.2：非故事气泡会顶掉常驻的故事气泡，记一笔，关掉后补回来
+    if(this.current.type!=='story')storyCovered=true;
     const isChoice = this.current.type === 'choice';
     window.pet.invoke('show-bubble', {
       title: this.current.title || '事件',
@@ -134,6 +136,7 @@ const nq=new NotificationQueue();
 let chimeTimer=null;
 function showChimeBubble(text, title){
   nq._chimeShowing=true;
+  storyCovered=true;   // v4.2.2：短气泡也会顶掉常驻的故事气泡，6 秒后自动补回
   window.pet.invoke('show-bubble', {
     title: title || '报时',
     text: text,
@@ -363,8 +366,10 @@ function updateInfoBar(){
   if(!spritesheet&&pets.length===0){drawNoPetHint();return;}
   if(!spritesheet)return;
   const title=gameInfo.title&&gameInfo.title!=='—'?gameInfo.title:'';
-  const dl=gameInfo.level||1;   // v4 单轨：唯一等级（大厅/世界同一 petTotalExp）
-  infoText.textContent=title?`${gameInfo.scenario} | LV.${dl} | ${title}`:`${gameInfo.scenario} | LV.${dl}`;
+  // v4.2.2：世界里显示「世界内等级」（副本成就/称号的口径），家里显示宠物等级；
+  // 经验条仍是宠物等级（全局），见下面 exp-row
+  const lv=gameInfo.isInHub?`LV.${gameInfo.level||1}`:`世界Lv.${gameInfo.worldLevel||1}`;
+  infoText.textContent=title?`${gameInfo.scenario} | ${lv} | ${title}`:`${gameInfo.scenario} | ${lv}`;
   kickExpAnim();
 }
 
@@ -471,8 +476,11 @@ window.pet.on('toggle-feature', d => {
 });
 window.pet.on('game-tick',d=>{
   gameInfo.level=d.level||1;gameInfo.exp=d.exp||0;   // v4：exp = petTotalExp（单轨化后唯一经验池）
+  gameInfo.worldLevel=d.world_level||0;              // v4.2.2：世界内等级（副本成就/称号口径）
   gameInfo.isInHub=d.is_in_hub!==false;
   if(d.currentTitle)gameInfo.title=d.currentTitle;
+  // v4.2.2：在家显示大厅称号（世界称号跟着世界走，回家不该继续挂着）
+  else if(d.is_in_hub&&d.hub_title)gameInfo.title=d.hub_title;
   gameInfo.scenario=d.is_in_hub?'家':(d.scenario_name||'世界');
   const ms=d.total_runtime_ms||0,s=Math.floor(ms/1000);
   gameInfo.runtime=`${Math.floor(s/3600)}h${Math.floor((s%3600)/60)}m${s%60}s`;
@@ -496,6 +504,7 @@ window.pet.on('game-tick',d=>{
 window.pet.on('theme-changed',(d)=>{if(d){gameInfo.theme=d.theme;applyTheme(d.theme, d.customTheme);}});
 window.pet.on('pet-state',d=>{
   gameInfo.hubLevel=d.hubLevel||1;gameInfo.isInHub=d.isInHub!==false;gameInfo.level=d.level||1;
+  gameInfo.worldLevel=d.worldLevel||0;   // v4.2.2：世界内等级（同步/导入存档后会推一包 pet-state）
   updatePetStats(d.petFullness, d.petMood, d.petCleanliness, d.petFoods, d.petSoaps);
   updateInfoBar();
 });
@@ -504,11 +513,22 @@ window.pet.on('event-triggered',d=>{transitionTo('run');nq.enqueue({text:d.text,
 window.pet.on('pet-line',d=>{if(d&&d.text)showChimeBubble(d.text,'宠物');});
 // v4：系统提示短气泡（喂食/洗澡失败等轻量反馈）
 window.pet.on('pet-toast',d=>{if(d&&d.text)showChimeBubble(d.text,'提示');});
-// v4：待读故事气泡——常驻显示（不走队列），点击=story-read 推进（pet-bubble 处理点击）
+// ── 待读故事气泡（v4.2.2：被别的气泡顶掉后自动补回来）──
+// 气泡窗只有一个，成就/事件/宠物语气泡一显示就会把常驻的故事气泡改写成自己的内容；
+// 主进程那头 _pendingStoryEvent 还在，checkStoryUnlock 见它存在就不再推 → 故事永久不出现，
+// 玩家只能退出大厅再进才看得到（实测反馈：「只有称号跳泡泡，要一直进进出出大厅才有」）。
+// 记下"故事被顶掉过"，等那个气泡关掉后主动问一次待读段，把它弹回原位。
+let storyCovered=false;
 function showStoryBubble(d){
   if(!d||!d.eventId)return;
+  storyCovered=false;
   transitionTo('review');
   window.pet.invoke('show-bubble',{title:d.title||'故事',text:d.text||'',color:'#00BFFF',type:'story',eventId:d.eventId}).catch(()=>{});
+}
+function restoreStoryBubble(){
+  if(!storyCovered)return;
+  storyCovered=false;
+  window.pet.invoke('get-pending-story').then(d=>{if(d&&d.eventId)showStoryBubble(d);}).catch(()=>{});
 }
 window.pet.on('story-ready',d=>showStoryBubble(d));
 // v4.2.1：宠物窗加载完自己来问一次待读故事——story-ready 推送可能在窗口加载完之前就发过，
@@ -554,7 +574,7 @@ window.pet.on('buff-triggered',(d)=>{
     }, d.duration || 60000);
   }
 });
-window.pet.on('bubble-closed',()=>{nq.close();});
+window.pet.on('bubble-closed',()=>{nq.close();restoreStoryBubble();});
 
 window.pet.on('pet-guide',()=>{
   nq.enqueue({text:'单击 → 互动动画\n双击 → 切换主窗口\n右键 → 菜单（换宠/设置）\n拖拽 → 移动窗口',title:'操作说明',type:'event'},0);

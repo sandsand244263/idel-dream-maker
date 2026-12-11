@@ -276,9 +276,8 @@ function normalizeGameState(gs) {
   if (!gs.tierAchievements || typeof gs.tierAchievements !== 'object') gs.tierAchievements = { level: 0, time: 0, typing: 0, stories: 0, worlds: 0, hidden: 0 };
   if (typeof gs.petStoriesRead !== 'number') gs.petStoriesRead = 0;
   if (typeof gs.petHiddenRead !== 'number') gs.petHiddenRead = 0;
-  // v4.1 事件成就的高水位：事件类成就按"触发过 N 个不同事件"判定，而 triggeredEvents
-  // 同时也是"已读"记录（重访从头重温/跨分支清理会清它）。用高水位兜底，兑现设计文档
-  // §8.1"已解锁永不收回"——计数只增不减。
+  // v4.1 事件成就的高水位：v4.2.2 起副本 events 成就改用「各世界自己的 eventsPeak」判定，
+  // 这个全局字段不再参与判定，保留只为读老存档时不缺键。
   if (typeof gs.petEventsPeak !== 'number') gs.petEventsPeak = (gs.triggeredEvents?.length || 0);
   // v4.1：本世界是否已读到结局（读到就收尾，不再往下推多个结局）
   if (typeof gs._storyEnded !== 'boolean') gs._storyEnded = false;
@@ -612,7 +611,7 @@ function checkSyncOnStartup() {
       gameState.level = calcLevel(gameState.petTotalExp);
       if (gameState.scenarioId && !gameState.isInHub) {
         currentScenario = findScenarioById(gameState.scenarioId);
-        if (currentScenario) currentTitle = getCurrentTitle(currentScenario, gameState.level);
+        if (currentScenario) currentTitle = getCurrentTitle(currentScenario, getWorldLevel(currentScenario.id));
       }
     } else {
     }
@@ -933,14 +932,9 @@ function handleInputDown(keyId, keyChar, now) {
   const ol = gameState.level;
   gameState.level = calcLevel(gameState.petTotalExp);
   if (gameState.level > ol) {
-    const title = getCurrentTitle(currentScenario, gameState.level);
-    // v4：升级不再触发故事（故事由时间解锁驱动），仅更新称号 + 挂起升级台词
-    if (title) {
-      currentTitle = title;
-      if (currentScenario) gameState.equippedTitleIndex = currentScenario.titles.indexOf(title);
-    }
+    // v4：升级不再触发故事（故事由时间解锁驱动）；v4.2.2：世界称号由世界内等级驱动，这里只挂台词 + 报等级
     queuePetLineLayer('levelup');
-    const luPayload = { level: gameState.level, title: title ? title.name : null, titleColor: title ? title.color : null, titleDesc: title ? title.desc : null, eventText: null };
+    const luPayload = { level: gameState.level, title: currentTitle ? currentTitle.name : null, titleColor: currentTitle ? currentTitle.color : null, titleDesc: currentTitle ? currentTitle.desc : null, eventText: null };
     try { mainWindow.webContents.send('level-up', luPayload); } catch {}
     forwardToPet('level-up', luPayload);
   }
@@ -1013,6 +1007,44 @@ function getCurrentTitle(scenario, level) {
 function getUnlockedTitles(scenario, level) {
   if (!scenario || !scenario.titles) return [];
   return scenario.titles.filter(t => t.level <= level);
+}
+
+// ── v4.2.2：世界内进度口径 ──
+// 副本成就（level / runtime / events / titles）与世界称号都按「在这个世界里待了多久」判，
+// 不再读全局宠物等级 / 全局陪伴时长 / 跨世界已读段数。
+// 旧口径的症状：Lv.400+ 的玩家第一次进新世界，条件一瞬间全满足，50 条成就一起弹、称号直接到顶。
+// 世界内等级 = 该世界累计时长（秒）换算：1 秒 = 1 点。后室最后称号 Lv.52 = 72.3 小时、
+// 废土 Lv.85 = 196 小时，正是 v4.1 第二批按「剧情时长 ×2」定下的数值。
+function getWorldProgress(sid) {
+  return (gameState && gameState.scenarioProgress && gameState.scenarioProgress[sid]) || {};
+}
+function getWorldRuntimeMs(sid) {
+  const ms = getWorldProgress(sid).totalRuntimeMs;
+  return typeof ms === 'number' && ms > 0 ? ms : 0;
+}
+function getWorldLevel(sid) {
+  return calcLevel(Math.floor(getWorldRuntimeMs(sid) / 1000));
+}
+// 世界内读过的事件数（计数类成就只增不减：取当前已读长度与该世界高水位的较大值）
+function getWorldEventsCount(sid) {
+  const peak = getWorldProgress(sid).eventsPeak || 0;
+  return Math.max((gameState.triggeredEvents || []).length, peak);
+}
+// 进入世界时把称号对齐到世界内等级（老存档的 equippedTitleIndex 可能指向靠全局等级拿到的称号）
+function syncWorldTitle(scenario) {
+  if (!scenario) return null;
+  const lv = getWorldLevel(scenario.id);
+  const unlocked = getUnlockedTitles(scenario, lv);
+  const idx = gameState.equippedTitleIndex;
+  const equipped = (typeof idx === 'number' && scenario.titles[idx]) ? scenario.titles[idx] : null;
+  if (equipped && equipped.level <= lv) {
+    currentTitle = equipped;
+    return equipped;
+  }
+  const fallback = unlocked.length ? unlocked[unlocked.length - 1] : null;
+  gameState.equippedTitleIndex = fallback ? scenario.titles.indexOf(fallback) : 0;
+  currentTitle = fallback;
+  return fallback;
 }
 
 function findScenarioById(id) {
@@ -1142,6 +1174,16 @@ function resetGameForScenario(scenario, alias) {
   gameState.scenarioAlias = alias || '';
   currentScenario = scenario;
 
+  // v4.2.2：世界称号按世界内等级对齐（老存档的 equippedTitleIndex 可能是全局等级换来的高称号）
+  {
+    const wp = gameState.scenarioProgress[scenario.id];
+    if (wp) {
+      wp.level = getWorldLevel(scenario.id);
+      if (wp.eventsPeak === undefined) wp.eventsPeak = (gameState.triggeredEvents || []).length;
+    }
+    syncWorldTitle(scenario);
+  }
+
   // v4：进入世界时检查时间解锁（storySeconds 够则挂出待读/弹抉择）
   gameState._pendingStoryEvent = null;
   queuePetLineLayer('special');   // 进世界台词（下次点击说）
@@ -1161,7 +1203,7 @@ function exitToHub() {
     gameState._pendingStoryEvent = null;
     try { require('./pet-bubble.cjs').forceHideBubble(); } catch {}
   }
-  const unlocked = getUnlockedTitles(currentScenario, gameState.level).map(t => t.name);
+  const unlocked = getUnlockedTitles(currentScenario, getWorldLevel(gameState.scenarioId)).map(t => t.name);
   const sid = gameState.scenarioId;
   if (sid) {
     if (!gameState.unlockedTitleSets) gameState.unlockedTitleSets = {};
@@ -1461,22 +1503,27 @@ function checkAchievements() {
   }
 
   const unlocked = [];
+  // v4.2.2：四个条件全部按「世界内进度」判（见 getWorldLevel 注释）
+  const sid = gameState.scenarioId;
+  const worldLevel = getWorldLevel(sid);
+  const worldMs = getWorldRuntimeMs(sid);
+  const worldEvents = getWorldEventsCount(sid);
   for (const a of currentScenario.achievements) {
     if (gameState.unlockedAchievements.includes(a.id)) continue;
     let met = false;
     switch (a.condition.type) {
       case 'level':
-        met = gameState.level >= a.condition.value;
+        met = worldLevel >= a.condition.value;
         break;
       case 'runtime':
-        met = gameState.totalRuntimeMs >= a.condition.value;
+        met = worldMs >= a.condition.value;
         break;
       case 'events':
         // v4.1：用高水位判定（只增不减），避免清理/重访导致已解锁成就被收回
-        met = Math.max(gameState.triggeredEvents.length, gameState.petEventsPeak || 0) >= a.condition.value;
+        met = worldEvents >= a.condition.value;
         break;
       case 'titles':
-        met = getUnlockedTitles(currentScenario, gameState.level).length >= a.condition.value;
+        met = getUnlockedTitles(currentScenario, worldLevel).length >= a.condition.value;
         break;
     }
     if (met) {
@@ -1523,6 +1570,8 @@ function startGameLoop() {
       player_name: gameState.playerName,
       scenario_id: gameState.scenarioId,
       level: gameState.level,
+      // v4.2.2：世界内等级（副本成就/世界称号的口径；在家为 0）
+      world_level: gameState.isInHub ? 0 : getWorldLevel(gameState.scenarioId),
       exp: gameState.exp,
       pet_total_exp: gameState.petTotalExp,
       total_runtime_ms: gameState.totalRuntimeMs,
@@ -1530,6 +1579,8 @@ function startGameLoop() {
       is_in_hub: gameState.isInHub,
       language: gameState.language,
       currentTitle: currentTitle ? currentTitle.name : null,
+      // v4.2.2：世界称号的完整对象（界面状态栏/标题栏要按世界内等级换称号，只给名字不够）
+      current_title_meta: currentTitle ? { name: currentTitle.name, color: currentTitle.color, desc: currentTitle.desc } : null,
       scenario_name: currentScenario ? (currentScenario.name_cn || currentScenario.nameCN || currentScenario.name) : null,
       theme: gameState.selectedFontTheme || 'green',
       custom_theme: gameState.customTheme || null,
@@ -1598,9 +1649,10 @@ function startGameLoop() {
     // v4 时间解锁：副本内累计有效时长（挂机 1s=1s；打字加速在 handleInputDown）
     const sid = gameState.scenarioId;
     if (!gameState.scenarioProgress[sid]) gameState.scenarioProgress[sid] = {};
-    gameState.scenarioProgress[sid].storySeconds = (gameState.scenarioProgress[sid].storySeconds || 0) + delta / 1000;
+    const wprog = gameState.scenarioProgress[sid];   // v4.2.2：本世界进度（时长/剧情/事件高水位/世界内等级）
+    wprog.storySeconds = (wprog.storySeconds || 0) + delta / 1000;
     // v4.0：单世界陪伴时长与全局总时长分别累计（全局值换世界不清零）
-    gameState.scenarioProgress[sid].totalRuntimeMs = (gameState.scenarioProgress[sid].totalRuntimeMs || 0) + delta;
+    wprog.totalRuntimeMs = (wprog.totalRuntimeMs || 0) + delta;
 
     // v4.1：抉择只拦剧情推进（checkStoryUnlock 内部已判 pendingChoiceEvent 并直接返回），
     // 这里不再 return——否则没点抉择时 EXP/成就/陪伴时长全停，挂机党白挂一夜（设计：无惩罚）
@@ -1660,13 +1712,9 @@ function startGameLoop() {
     const oldLevel = gameState.level;
     gameState.level = calcLevel(gameState.petTotalExp);
     if (gameState.level > oldLevel) {
-      const title = getCurrentTitle(currentScenario, gameState.level);
-      if (title) {
-        currentTitle = title;
-        gameState.equippedTitleIndex = currentScenario.titles.indexOf(title);
-      }
+      // v4.2.2：宠物等级是全局的，世界称号改由世界内等级驱动（见下面 wLv 段），升级只报等级
       queuePetLineLayer('levelup');
-      const luPayload = { level: gameState.level, title: title ? title.name : null, titleColor: title ? title.color : null, titleDesc: title ? title.desc : null, eventText: null };
+      const luPayload = { level: gameState.level, title: currentTitle ? currentTitle.name : null, titleColor: currentTitle ? currentTitle.color : null, titleDesc: currentTitle ? currentTitle.desc : null, eventText: null };
       try { mainWindow.webContents.send('level-up', luPayload); } catch {}
       forwardToPet('level-up', luPayload);
     }
@@ -1689,17 +1737,47 @@ function startGameLoop() {
       }
     }
 
-    // v4.1：事件计数高水位（事件类成就只增不减，见设计文档 §8.1）
-    if (gameState.triggeredEvents.length > (gameState.petEventsPeak || 0)) {
-      gameState.petEventsPeak = gameState.triggeredEvents.length;
+    // v4.2.2：副本 events 成就改按「本世界高水位」判，全局 petEventsPeak 不再参与（字段保留给老存档）
+    if (gameState.triggeredEvents.length > (wprog.eventsPeak || 0)) {
+      wprog.eventsPeak = gameState.triggeredEvents.length;
+    }
+
+    // v4.2.2：世界内等级 → 换称号。首帧只记基准（玩家手动佩戴的低阶称号不被立刻覆盖），
+    // 之后真正涨了才换称号 + 弹一条「新称号」。
+    const wLv = getWorldLevel(sid);
+    if (wprog.level === undefined) {
+      wprog.level = wLv;
+    } else if (wLv > wprog.level) {
+      wprog.level = wLv;
+      const wTitle = getCurrentTitle(currentScenario, wLv);
+      if (wTitle && wTitle !== currentTitle) {
+        currentTitle = wTitle;
+        gameState.equippedTitleIndex = currentScenario.titles.indexOf(wTitle);
+        const titlePayload = { id: `world_title_${sid}_${wLv}`, title: '称号', color: wTitle.color, text: `新称号：${wTitle.name} — ${wTitle.desc}` };
+        try { mainWindow.webContents.send('event-triggered', titlePayload); } catch {}
+        forwardToPet('event-triggered', titlePayload);
+      }
     }
 
     // Achievement check
+    // v4.2.2：一次解锁超过 3 条时合并成一条通知——世界内进度接上时可能一次补解锁好几条，
+    // 一条条弹会把宠物窗的通知队列排满，玩家点半天全是「成就解锁」。
     const newAchievements = checkAchievements();
-    for (const a of newAchievements) {
-      const achPayload = { id: a.id, name: a.name, desc: a.desc, icon: a.icon || '★' };
-      try { mainWindow.webContents.send('achievement-unlocked', achPayload); } catch {}
-      forwardToPet('achievement-unlocked', achPayload);
+    if (newAchievements.length > 0 && newAchievements.length <= 3) {
+      for (const a of newAchievements) {
+        const achPayload = { id: a.id, name: a.name, desc: a.desc, icon: a.icon || '★' };
+        try { mainWindow.webContents.send('achievement-unlocked', achPayload); } catch {}
+        forwardToPet('achievement-unlocked', achPayload);
+      }
+    } else if (newAchievements.length > 3) {
+      const mergedAch = {
+        id: newAchievements.map(a => a.id).join(','),
+        name: `成就 +${newAchievements.length}`,
+        desc: newAchievements.map(a => a.name).join(' / '),
+        icon: '★',
+      };
+      try { mainWindow.webContents.send('achievement-unlocked', mergedAch); } catch {}
+      forwardToPet('achievement-unlocked', mergedAch);
     }
 
     // Hub achievement check
@@ -1748,6 +1826,8 @@ function serializeGame() {
     player_name: gameState.playerName,
     scenario_id: gameState.scenarioId,
     level: gameState.level,
+    // v4.2.2：世界内等级（副本成就/世界称号的口径；在家为 0）
+    world_level: gameState.isInHub ? 0 : getWorldLevel(gameState.scenarioId),
     exp: gameState.exp,
     pet_total_exp: gameState.petTotalExp,
     total_runtime_ms: gameState.totalRuntimeMs,
@@ -1944,9 +2024,9 @@ function registerIpcHandlers() {
     } else if (realIndex === undefined || realIndex === null || realIndex >= scenario.titles.length) {
       throw new Error('Title index out of bounds');
     }
-    // Only allow equipping unlocked titles
+    // Only allow equipping unlocked titles（v4.2.2：解锁口径是世界内等级）
     const target = scenario.titles[realIndex];
-    if (target.level > gameState.level && !gameState.isInHub) {
+    if (target.level > getWorldLevel(scenario.id) && !gameState.isInHub) {
       throw new Error('称号尚未解锁');
     }
     if (scenarioId && gameState.isInHub) {
@@ -2652,16 +2732,15 @@ function registerIpcHandlers() {
 
   // ── v4 更新说明弹窗（首启一次）──
   const CHANGELOG_V4 = {
-    version: 'v4.2.1',
-    title: '修复：更新后看不到剧情（点气泡没反应）',
+    version: 'v4.2.2',
+    title: '修复：进新世界一口气弹光成就 / 故事气泡被顶掉',
     points: [
-      '修好了「剧情显示可读、却找不到地方读」：点宠物下方那个故事气泡现在会真的翻到下一段。之前这个点击在气泡窗口里被拦掉了，点了没反应，故事会永久卡在同一个待读段',
-      '修好了「读完一段，下一段闪一下就不见」：上一口气泡的关闭动画会把刚弹出来的新气泡一起关掉，现在不会再互相打架',
-      '修好了「重启程序后气泡消失」：更新/重开程序后，正在等你看的那一段会自动重新弹出来，不用再回家再进世界折腾',
-      '故事气泡改成常驻：点别处不会把它弄丢；回家时自动收起，重新进世界按原进度继续',
-      '历程日志里「进入：世界」原来会重复记两条，现在只记一条',
-      '修好了世界卡片上的分支进度：之前正式版里「已通关 N 条分支」永远显示 0、四个分支的勾选也画不出来，现在按存档里真实的进度显示',
-      '存档完全兼容：等级 / 经验 / 成就 / 称号 / 已读进度全部保留，不加新内容，纯修复',
+      '修好了「一进新世界就把称号和成就全拿完」：副本里的成就和世界称号现在按「你在这个世界里待了多久」来算，不再拿全局等级、全局陪伴时长和别的世界读过的段数去比。高等级老玩家第一次进一个世界，会正常从最低档开始爬',
+      '进世界后看到的「世界 Lv.」就是这个世界里的进度：挂机时长攒够了才换下个称号（后室第一个称号约 5 分钟、最后一个约 72 小时）',
+      '修好了「只有成就泡泡、故事不见了」：成就/事件气泡会把常驻的故事气泡顶掉，而且顶掉之后不会自己回来，只有回家再进世界才看得到。现在别的气泡关掉后，待读的故事会自动弹回原位',
+      '一次解锁超过 3 条成就时合并成一条「成就 +N」，不再一条条排队点',
+      '清理：以前因为旧算法白拿的成就和称号会收回（只收回「从没真正玩过」的世界，玩过的世界原样保留）',
+      '宠物等级、经验、累计陪伴时长、打字统计全部不变；存档兼容',
     ],
   };
   ipcMain.handle('get-changelog-info', () => {
@@ -2744,7 +2823,7 @@ function registerIpcHandlers() {
           gameState.level = calcLevel(gameState.petTotalExp);
           if (gameState.scenarioId && !gameState.isInHub) {
             currentScenario = findScenarioById(gameState.scenarioId);
-            if (currentScenario) currentTitle = getCurrentTitle(currentScenario, gameState.level);
+            if (currentScenario) currentTitle = getCurrentTitle(currentScenario, getWorldLevel(currentScenario.id));
           } else {
             currentScenario = null;
             currentTitle = null;
@@ -2777,7 +2856,7 @@ function registerIpcHandlers() {
             gameState.level = calcLevel(gameState.petTotalExp);
             if (gameState.scenarioId && !gameState.isInHub) {
               currentScenario = findScenarioById(gameState.scenarioId);
-              if (currentScenario) currentTitle = getCurrentTitle(currentScenario, gameState.level);
+              if (currentScenario) currentTitle = getCurrentTitle(currentScenario, getWorldLevel(currentScenario.id));
             } else {
               currentScenario = null;
               currentTitle = null;
@@ -2795,6 +2874,8 @@ function registerIpcHandlers() {
           hubLevel: calcLevel(gameState.petTotalExp),
           isInHub: gameState.isInHub,
           level: gameState.level,
+          // v4.2.2：宠物窗信息栏在世界里显示世界内等级（副本成就/称号口径）
+          worldLevel: gameState.isInHub ? 0 : getWorldLevel(gameState.scenarioId),
           petFullness: gameState.petFullness ?? 80,
           petMood: gameState.petMood ?? 80,
           petCleanliness: gameState.petCleanliness ?? 80,
@@ -3142,11 +3223,37 @@ app.whenReady().then(() => {
     console.log('[migration] v4 大清理完成：故事数据与旧日志已清空，等级/成就/统计保留');
   }
 
+  // ── v4.2.2 一次性：世界成就/称号口径重算 ──
+  // 旧版副本成就用全局等级 / 全局陪伴时长 / 跨世界已读段数判定，高等级玩家第一次进新世界会
+  // 立刻拿满 50 条成就、世界称号直接到顶（实测 Lv.428 进后室 = 50/50 全解锁）。
+  // 这里只清「从没真玩过」的世界（没进过，或待不到 5 分钟且一段都没读）白拿的成就与称号快照；
+  // 玩过的世界（如废土）原样保留。
+  if (!gameState._worldAchRebaseDone) {
+    gameState._worldAchRebaseDone = true;
+    let cleared = 0;
+    for (const s of allScenarios) {
+      const p = gameState.scenarioProgress[s.id];
+      const stayedMs = p && typeof p.totalRuntimeMs === 'number' ? p.totalRuntimeMs : 0;
+      const readCount = p && Array.isArray(p.triggeredEvents) ? p.triggeredEvents.length : 0;
+      if (stayedMs >= 300000 || readCount > 0) continue;   // 真玩过 → 不动
+      const ids = new Set((s.achievements || []).map(a => a.id));
+      if (ids.size) {
+        const before = gameState.unlockedAchievements.length;
+        gameState.unlockedAchievements = gameState.unlockedAchievements.filter(id => !ids.has(id));
+        cleared += before - gameState.unlockedAchievements.length;
+      }
+      if (p && Array.isArray(p.unlockedAchievements)) p.unlockedAchievements = p.unlockedAchievements.filter(id => !ids.has(id));
+      if (gameState.unlockedTitleSets) delete gameState.unlockedTitleSets[s.id];
+      if (gameState.hubEquippedTitles) delete gameState.hubEquippedTitles[s.id];
+    }
+    if (cleared > 0) console.log('[migration] v4.2.2 清掉从未玩过的世界白拿的成就:', cleared, '条');
+  }
+
   // Set current scenario
   if (gameState.scenarioId && !gameState.isInHub) {
     currentScenario = findScenarioById(gameState.scenarioId);
     if (currentScenario) {
-      currentTitle = getCurrentTitle(currentScenario, gameState.level);
+      syncWorldTitle(currentScenario);   // v4.2.2：称号对齐世界内等级（并修正老存档的 equippedTitleIndex）
       setLogSession(gameState.scenarioId);
     } else {
       // 存档里记的世界已不存在（副本被删除/改名/换格式）→ 视为回到大厅。

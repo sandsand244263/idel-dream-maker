@@ -76,8 +76,16 @@ function checkHubAchievements(gameState, hubLevel) {
   return unlocked;
 }
 
-function checkScenarioAchievements(gameState, scenario, level) {
+// v4.2.2：副本成就按「世界内进度」判（与 electron/main.cjs 的 checkAchievements 同口径）
+// level/titles = 世界内等级（该世界累计时长秒数换算）、runtime = 该世界累计时长、
+// events = 该世界读过段数（含本世界高水位）。全局宠物等级 / 全局陪伴时长 / 跨世界事件数不再参与。
+function checkScenarioAchievements(gameState, scenario) {
   if (!scenario || !scenario.achievements) return [];
+  const sid = gameState.scenarioId || scenario.id;
+  const p = (gameState.scenarioProgress && gameState.scenarioProgress[sid]) || {};
+  const worldMs = Math.max(0, p.totalRuntimeMs || 0);
+  const worldLevel = calcLevel(Math.floor(worldMs / 1000));
+  const worldEvents = Math.max((gameState.triggeredEvents || []).length, p.eventsPeak || 0);
   const currentRebirth = (gameState.rebirthCounts && gameState.rebirthCounts[gameState.scenarioId]) || 0;
   const unlocked = [];
   for (const a of scenario.achievements) {
@@ -85,10 +93,10 @@ function checkScenarioAchievements(gameState, scenario, level) {
     if (a.minRebirth !== undefined && a.minRebirth > currentRebirth) continue;
     let met = false;
     switch (a.condition.type) {
-      case 'level': met = level >= a.condition.value; break;
-      case 'runtime': met = (gameState.totalRuntimeMs || 0) >= a.condition.value; break;
-      case 'events': met = (gameState.triggeredEvents || []).length >= a.condition.value; break;
-      case 'titles': met = getUnlockedTitles(scenario, level).length >= a.condition.value; break;
+      case 'level': met = worldLevel >= a.condition.value; break;
+      case 'runtime': met = worldMs >= a.condition.value; break;
+      case 'events': met = worldEvents >= a.condition.value; break;
+      case 'titles': met = getUnlockedTitles(scenario, worldLevel).length >= a.condition.value; break;
     }
     if (met) unlocked.push(a);
   }
@@ -232,10 +240,16 @@ const allWorldsState = { gameCompletions: scenarios.map(s => ({ scenarioId: s.id
 test('大厅成就', '通关全部世界=半数+大圆满', checkHubAchievements(allWorldsState, 1).length, 2); // 半数 + 大圆满
 
 // ── 7. 副本成就 ──
-const emptyGs = { scenarioId:'backrooms', unlockedAchievements: [], rebirthCounts: {}, triggeredEvents: [], totalRuntimeMs: 0 };
+const emptyGs = { scenarioId:'backrooms', unlockedAchievements: [], rebirthCounts: {}, triggeredEvents: [], totalRuntimeMs: 0, scenarioProgress: {} };
 // v4.0 发布前给后室补齐了 50 条成就
 test('副本成就', '后室成就表 50 条', (w.achievements || []).length, 50);
-test('副本成就', 'Lv.1 无进度解锁最低档两条(等级1 + 首个称号)', checkScenarioAchievements(emptyGs, w, 1).length, 2);
+test('副本成就', '世界内零进度解锁最低档两条(等级1 + 首个称号)', checkScenarioAchievements(emptyGs, w).length, 2);
+// v4.2.2 回归：高等级老玩家第一次进新世界，不能一次拿满（旧版实测 50/50 全解锁）
+const veteranGs = { scenarioId:'backrooms', unlockedAchievements: [], rebirthCounts: {}, triggeredEvents: [], totalRuntimeMs: 205*3600*1000, petTotalExp: calcExpForLevel(428), level: 428, scenarioProgress: { backrooms: { totalRuntimeMs: 0 } } };
+test('副本成就', '回归: Lv.428+全局205h 首次进后室只解 2 条', checkScenarioAchievements(veteranGs, w).length, 2);
+const veteranEventsGs = { ...veteranGs, petEventsPeak: 2204, scenarioProgress: { backrooms: { totalRuntimeMs: 0, eventsPeak: 40 } } };
+// 跨世界高水位（petEventsPeak 2204）不算进这个世界：只有本世界 eventsPeak 40 生效 → 事件成就到「四十段」
+test('副本成就', '回归: 只认本世界 eventsPeak(40段→事件成就到a034)', checkScenarioAchievements(veteranEventsGs, w).filter(a => a.condition.type === 'events').map(a => a.id).pop(), 'backrooms_a034');
 // 用 mock 成就验证条件逻辑（与真实成就表隔离）
 const mockAch = { ...w, achievements: [
   { id: 'bk_a001', condition: { type: 'level', value: 5 } },
@@ -243,15 +257,18 @@ const mockAch = { ...w, achievements: [
   { id: 'bk_a003', condition: { type: 'events', value: 50 } },
   { id: 'bk_a004', condition: { type: 'titles', value: 2 } },
 ] };
-const rtGs = { ...emptyGs, totalRuntimeMs: 3600000 };
-const evGs = { ...emptyGs, triggeredEvents: Array(50).fill('x') };
-test('副本成就', 'level条件: Lv.5 解锁 bk_a001', checkScenarioAchievements(emptyGs, mockAch, 5).map(a=>a.id).includes('bk_a001'), true);
-test('副本成就', 'runtime=1h 解锁 bk_a002', checkScenarioAchievements(rtGs, mockAch, 1).map(a=>a.id).includes('bk_a002'), true);
-test('副本成就', 'events=50 触发 bk_a003', checkScenarioAchievements(evGs, mockAch, 1).map(a=>a.id).includes('bk_a003'), true);
-test('副本成就', 'titles=2 触发 bk_a004(Lv.5解锁2称号)', checkScenarioAchievements(emptyGs, mockAch, 5).map(a=>a.id).includes('bk_a004'), true);
+const lv5Gs = { ...emptyGs, scenarioProgress: { backrooms: { totalRuntimeMs: 1600 * 1000 } } };   // 1600 秒 = Lv.5
+const lv1Gs = { ...emptyGs, scenarioProgress: { backrooms: { totalRuntimeMs: 100 * 1000 } } };    // 100 秒 = Lv.2
+const rtGs = { ...emptyGs, scenarioProgress: { backrooms: { totalRuntimeMs: 3600000 } } };
+const evGs = { ...emptyGs, scenarioProgress: { backrooms: { totalRuntimeMs: 0, eventsPeak: 50 } } };
+test('副本成就', 'level条件: 世界内 Lv.5 解锁 bk_a001', checkScenarioAchievements(lv5Gs, mockAch).map(a=>a.id).includes('bk_a001'), true);
+test('副本成就', 'level条件: 世界内 Lv.2 不解锁 bk_a001', checkScenarioAchievements(lv1Gs, mockAch).map(a=>a.id).includes('bk_a001'), false);
+test('副本成就', 'runtime=该世界1h 解锁 bk_a002', checkScenarioAchievements(rtGs, mockAch).map(a=>a.id).includes('bk_a002'), true);
+test('副本成就', 'events=该世界读过50段 触发 bk_a003', checkScenarioAchievements(evGs, mockAch).map(a=>a.id).includes('bk_a003'), true);
+test('副本成就', 'titles=世界内Lv.5解锁2称号 触发 bk_a004', checkScenarioAchievements(lv5Gs, mockAch).map(a=>a.id).includes('bk_a004'), true);
 // 已解锁的不重复
-const unlockedGs = { ...emptyGs, unlockedAchievements: ['bk_a001'] };
-test('副本成就', '已解锁成就不重复', checkScenarioAchievements(unlockedGs, mockAch, 5).map(a=>a.id).includes('bk_a001'), false);
+const unlockedGs = { ...lv5Gs, unlockedAchievements: ['bk_a001'] };
+test('副本成就', '已解锁成就不重复', checkScenarioAchievements(unlockedGs, mockAch).map(a=>a.id).includes('bk_a001'), false);
 // 成就 ID 唯一 / 条件有效
 const allIds = mockAch.achievements.map(a => a.id);
 test('副本成就', '所有成就ID唯一', new Set(allIds).size === allIds.length, true);

@@ -221,11 +221,14 @@ async function init() {
       if (p.hub_total_exp !== undefined) hubLevel = calcLevel(p.hub_total_exp);
       if (p.hub_title) currentTitle = { name: p.hub_title, color: '#FFD700', desc: '' };
       renderHubView();
+      updateUI();   // v4.2.2：回家后状态栏要跟着大厅称号/等级刷新（原来只在进出时刷一次，会挂着上个世界的称号）
     } else {
       // Preserve runtime when hub tick sends 0
       if (p.total_runtime_ms === 0 && lastRuntime > 0) p.total_runtime_ms = lastRuntime;
       gameState = { ...gameState, ...p };
       lastRuntime = gameState.total_runtime_ms;
+      // v4.2.2：世界里按世界内等级换称号（原来只在 scenario-changed / level-up 时更新，状态栏会一直挂着入门称号）
+      if (p.current_title_meta) currentTitle = p.current_title_meta;
       updateUI();
     }
     if (expBuffBadge) {
@@ -694,7 +697,8 @@ function updatePermaStatus() {
     if (permaText) permaText.textContent = `宠物 Lv.${hubLevel} | ${currentTitle?.name || '?'}`;
   } else {
     const rt = formatRuntime(gameState.total_runtime_ms || 0);
-    const dl = `Lv.${gameState.level}`;
+    // v4.2.2：世界内显示的是「世界内等级」（副本成就/称号的口径），宠物等级见主窗标题栏
+    const dl = `世界 Lv.${Math.max(1, gameState.world_level || 1)}`;
     const title = currentTitle?.name || '?';
     if (permaText) permaText.textContent = `${dl} | ${title} | ${rt} | 成就:${ach}`;
   }
@@ -1453,7 +1457,7 @@ async function renderTitlesPanel() {
       }
     } catch (e) { showToast(t('systemTitleFetchFail'), 'error'); } return;
   }
-  try { const d = await window.electron.invoke('get-scenario-detail', { id: gameState?.scenario_id }); const cur = gameState?.equipped_title_index ?? 0; d.titles.forEach((t, idx) => { const u = t.level <= gameState.level; const eq = u && idx === cur; const it = document.createElement('div'); it.className = `title-item${u ? '' : ' locked'}${eq ? ' equipped' : ''}`; it.innerHTML = `<span class="title-level">Lv.${t.level}</span><span class="title-name" style="color:${u ? t.color : 'var(--dim)'}">${u ? t.name : '???'}</span><span class="title-desc">${u ? t.desc : '???'}</span>`; if (u) { it.style.cursor = 'pointer'; it.addEventListener('click', async () => { try { const r = await window.electron.invoke('set-title', { index: idx }); if (gameState) gameState.equipped_title_index = idx; if (r) currentTitle = { name: r.name, color: r.color, desc: r.desc }; updateUI(); renderTitlesPanel(); } catch (e) { showToast(t('systemTitleEquipFail'), 'error'); } }); } titlesListEl.appendChild(it); }); } catch (e) { showToast(t('systemDetailFail'), 'error'); }
+  try { const d = await window.electron.invoke('get-scenario-detail', { id: gameState?.scenario_id }); const cur = gameState?.equipped_title_index ?? 0; d.titles.forEach((t, idx) => { const u = t.level <= (gameState.is_in_hub ? 0 : (gameState.world_level || 0)); const eq = u && idx === cur; const it = document.createElement('div'); it.className = `title-item${u ? '' : ' locked'}${eq ? ' equipped' : ''}`; it.innerHTML = `<span class="title-level">Lv.${t.level}</span><span class="title-name" style="color:${u ? t.color : 'var(--dim)'}">${u ? t.name : '???'}</span><span class="title-desc">${u ? t.desc : '???'}</span>`; if (u) { it.style.cursor = 'pointer'; it.addEventListener('click', async () => { try { const r = await window.electron.invoke('set-title', { index: idx }); if (gameState) gameState.equipped_title_index = idx; if (r) currentTitle = { name: r.name, color: r.color, desc: r.desc }; updateUI(); renderTitlesPanel(); } catch (e) { showToast(t('systemTitleEquipFail'), 'error'); } }); } titlesListEl.appendChild(it); }); } catch (e) { showToast(t('systemDetailFail'), 'error'); }
 }
 
 async function renderAchievementPanel() {
@@ -1604,7 +1608,7 @@ async function updateTooltip() {
   if (!gameState) return;
   const rt = formatRuntime(gameState.total_runtime_ms || 0);
   const title = currentTitle?.name || '?';
-  const lv = gameState.is_in_hub ? `${t('hubLevel')}${hubLevel}` : `Lv.${gameState.level}`;
+  const lv = gameState.is_in_hub ? `${t('hubLevel')}${hubLevel}` : `世界 Lv.${Math.max(1, gameState.world_level || 1)}`;
   const sc = currentScenario?.nameCN || (gameState.is_in_hub ? t('statusHub') : '?');
   try { await window.electron.invoke('update-tooltip', { text: `${gameState.player_name} | ${sc}\n${lv} | ${title} | ${rt}` }); } catch (e) {}
 }
